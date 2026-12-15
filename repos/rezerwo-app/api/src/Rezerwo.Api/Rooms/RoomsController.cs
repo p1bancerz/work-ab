@@ -8,8 +8,10 @@ using Rezerwo.Finance.Weeks;
 namespace Rezerwo.Api.Rooms;
 
 [ApiController, Route("rooms")]
-public class RoomsController(Db db) : ControllerBase
+public class RoomsController(Db db, TimeProvider time) : ControllerBase
 {
+    private static readonly TimeOnly FinanceWeekStart = new(6, 0);
+
     [HttpGet]
     public async Task<IEnumerable<Room>> List(
         [FromQuery] int? officeId,
@@ -18,11 +20,12 @@ public class RoomsController(Db db) : ControllerBase
     {
         await using var c = db.Open();
         var rows = await c.QueryAsync<RoomRow>(
-            "SELECT id,office_id,name,capacity,hourly_rate_minor,equipment,is_active "
-                + "FROM rooms WHERE (@officeId IS NULL OR office_id=@officeId) AND is_active=1",
+            "SELECT r.id,r.office_id,r.name,r.capacity,r.hourly_rate_minor,r.equipment,"
+                + "r.is_active,o.time_zone FROM rooms r JOIN offices o ON o.id=r.office_id "
+                + "WHERE (@officeId IS NULL OR r.office_id=@officeId) AND r.is_active=1",
             new { officeId }
         );
-        return rows.Select(r => new
+        var rooms = rows.Select(r => new
             {
                 r,
                 Equipment = JsonSerializer.Deserialize<string[]>(r.equipment ?? "[]")
@@ -32,16 +35,69 @@ public class RoomsController(Db db) : ControllerBase
                 equipment is null
                 || r.Equipment.Contains(equipment, StringComparer.OrdinalIgnoreCase)
             )
-            .Select(r => new Room(
-                r.r.id,
-                r.r.office_id,
-                r.r.name,
-                r.r.capacity,
-                r.r.hourly_rate_minor,
-                r.Equipment.Length > 0 ? r.Equipment : null,
-                r.r.is_active != 0
-            ));
+            .ToArray();
+        var now = time.GetUtcNow();
+        var counts = new Dictionary<int, int>();
+        foreach (var office in rooms.GroupBy(r => (r.r.office_id, r.r.time_zone)))
+        {
+            var (start, end) = CurrentFinanceWeekUtc(
+                now,
+                TimeZoneInfo.FindSystemTimeZoneById(office.Key.time_zone)
+            );
+            // COUNT(*) has no declared column type, so read it from the reader explicitly.
+            await using var reader = await c.ExecuteReaderAsync(
+                "SELECT b.room_id,COUNT(*) booking_count FROM bookings b "
+                    + "JOIN rooms r ON r.id=b.room_id WHERE r.office_id=@officeId "
+                    + "AND b.status='confirmed' "
+                    + "AND b.starts_at_utc >= @start AND b.starts_at_utc < @end "
+                    + "GROUP BY b.room_id",
+                new
+                {
+                    officeId = office.Key.office_id,
+                    start = start.UtcDateTime,
+                    end = end.UtcDateTime,
+                }
+            );
+            while (await reader.ReadAsync())
+                counts[reader.GetInt32(0)] = reader.GetInt32(1);
+        }
+        return rooms.Select(r => new Room(
+            r.r.id,
+            r.r.office_id,
+            r.r.name,
+            r.r.capacity,
+            r.r.hourly_rate_minor,
+            r.Equipment.Length > 0 ? r.Equipment : null,
+            r.r.is_active != 0,
+            counts.GetValueOrDefault(r.r.id)
+        ));
     }
+
+    // Finance week: Monday 06:00 office-local time up to (excluding) the next Monday 06:00.
+    // Each bound is converted to UTC on its own, because the offset can change within the week.
+    private static (DateTimeOffset start, DateTimeOffset end) CurrentFinanceWeekUtc(
+        DateTimeOffset now,
+        TimeZoneInfo zone
+    )
+    {
+        var local = TimeZoneInfo.ConvertTime(now, zone).DateTime;
+        var today = DateOnly.FromDateTime(local);
+        var monday = today.AddDays(-(((int)today.DayOfWeek + 6) % 7));
+        var startLocal = monday.ToDateTime(FinanceWeekStart);
+        if (local < startLocal)
+            startLocal = startLocal.AddDays(-7);
+        var endLocal = startLocal.AddDays(7);
+        return (ToUtc(startLocal, zone), ToUtc(endLocal, zone));
+    }
+
+    private static DateTimeOffset ToUtc(DateTime local, TimeZoneInfo zone) =>
+        new(
+            TimeZoneInfo.ConvertTimeToUtc(
+                DateTime.SpecifyKind(local, DateTimeKind.Unspecified),
+                zone
+            ),
+            TimeSpan.Zero
+        );
 
     [HttpGet("{id:int}/availability")]
     public async Task<IActionResult> Availability(int id, [FromQuery] DateOnly date)
@@ -82,5 +138,6 @@ file sealed record RoomRow(
     int capacity,
     int hourly_rate_minor,
     string? equipment,
-    int is_active
+    int is_active,
+    string time_zone
 );
