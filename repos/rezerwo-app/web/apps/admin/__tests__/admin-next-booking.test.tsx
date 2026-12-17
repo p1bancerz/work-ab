@@ -123,11 +123,11 @@ describe("admin page next booking column", () => {
     expect(nextBookingCell("Narew")).toBe("17 gru, 08:30–09:30");
   });
 
-  it("shows the existing error message when data cannot be loaded", async () => {
+  it("shows the office data error message with the next step when data cannot be loaded", async () => {
     vi.mocked(getRooms).mockRejectedValue(new Error("API request failed (500)"));
     render(<AdminPage />);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Nie udało się pobrać danych biura.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Nie udało się pobrać danych biura\. Odśwież stronę\.$/);
     expect(roomsTable().getAllByRole("row")).toHaveLength(1);
   });
 });
