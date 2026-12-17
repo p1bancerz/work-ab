@@ -13,6 +13,7 @@ test("pokazuje sale biura i przełącza miasta", async ({ page }) => {
     "Pojemność",
     "Stawka",
     "Wyposażenie",
+    "Najbliższa rezerwacja",
   ]);
   await expect(roomsTable.getByRole("row")).toHaveCount(6);
   for (const room of ["Wisła", "Odra", "Warta", "Narew", "Pilica"]) {
@@ -25,6 +26,9 @@ test("pokazuje sale biura i przełącza miasta", async ({ page }) => {
   await page.getByRole("button", { name: "Lizbona" }).click();
   await expect(roomsTable.getByRole("row")).toHaveCount(4);
   for (const room of ["Tejo", "Douro", "Sado"]) {
-    await expect(roomsTable.getByRole("row", { name: new RegExp(room) })).toBeVisible();
+    const row = roomsTable.getByRole("row", { name: new RegExp(room) });
+    await expect(row).toBeVisible();
+    // Neither the sample data nor a fresh API database has upcoming bookings in Lisbon.
+    await expect(row.getByRole("cell").last()).toHaveText("brak");
   }
 });

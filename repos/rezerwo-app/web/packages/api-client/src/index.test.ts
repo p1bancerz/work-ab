@@ -48,3 +48,12 @@ describe("API response mapping", () => {
     }));
   });
 });
+
+describe("officeTimeZone", () => {
+  it("returns the time zone of an office by its room office name", async () => {
+    const { officeTimeZone } = await import("./index");
+    expect(officeTimeZone("Warszawa")).toBe("Europe/Warsaw");
+    expect(officeTimeZone("Lizbona")).toBe("Europe/Lisbon");
+    expect(officeTimeZone("Kraków")).toBeUndefined();
+  });
+});
